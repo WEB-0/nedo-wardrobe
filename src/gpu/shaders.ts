@@ -212,7 +212,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     for (var c = 0u; c < params.colliderCount; c++) {
       let collider = params.colliders[c];
       let kind = collider.motion.w;
-      if (kind < 0.5) { continue; }
+      if (kind < 0.5 || kind > 2.5) { continue; }
       var normal = collider.a.xyz;
       var point = current - (dot(normal, current) - collider.a.w) * normal;
       if (kind < 1.5) {
@@ -627,6 +627,26 @@ export const finishShader = PARAMS + HEALTHY + /* wgsl */ `
 @group(0) @binding(4) var<storage, read> glob: array<vec4f>;
 @group(0) @binding(5) var<storage, read> best: array<vec4f>;
 
+// Companion to guardSphere() in guard.ts; the old center is center - motion.
+fn guardSphere(x:vec3f, old:vec3f, c:Collider) -> vec3f {
+  let end=x-c.a.xyz;
+  let start=old-c.a.xyz+c.motion.xyz;
+  let travel=end-start;
+  let l2=dot(travel,travel);
+  let outside=dot(start,start)-c.a.w*c.a.w;
+  let inward=dot(start,travel);
+  var n=end;
+  if(outside>=0.0 && inward<0.0 && l2>1e-14){
+    let disc=inward*inward-l2*outside;
+    if(disc>=0.0){
+      let t=(-inward-sqrt(disc))/l2;
+      if(t>=0.0 && t<=1.0){n=start+t*travel;}
+    }
+  }
+  n=select(vec3f(0.0,0.0,1.0),n/max(length(n),1e-9),length(n)>1e-9);
+  return x+n*max(0.0,c.a.w-dot(n,end));
+}
+
 fn finite(v: vec3f) -> bool { return abs(v.x) + abs(v.y) + abs(v.z) < 1e15; }
 
 @compute @workgroup_size(${WORKGROUP})
@@ -636,6 +656,20 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var x = cand[i].xyz;
   if (!healthy(glob[0].x, glob[2].x) || !finite(x)) { x = best[i].xyz; }
   if (!finite(x)) { x = pos[i].xyz; }
+  for(var k=0u;k<params.colliderCount;k++){
+    let c=params.colliders[k];
+    if(c.motion.w>2.5){x=guardSphere(x,pos[i].xyz,c);}
+  }
+  // Overlapping guards around a deeply bent joint (or passing knees) share space.
+  for(var sweep=0u;sweep<6u;sweep++){
+    var moved=false;
+    for(var k=0u;k<params.colliderCount;k++){
+      let c=params.colliders[k];if(c.motion.w<2.5){continue;}
+      let offset=x-c.a.xyz;let d2=dot(offset,offset);
+      if(d2<c.a.w*c.a.w-1e-8){x=c.a.xyz+offset*(c.a.w*inverseSqrt(max(d2,1e-12)));moved=true;}
+    }
+    if(!moved){break;}
+  }
   vel[i] = vec4f((x - pos[i].xyz) / params.dt, 0.0);
   pos[i] = vec4f(x, 0.0);
 }

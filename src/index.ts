@@ -59,7 +59,7 @@ export interface ClothOptions {
 export class SphereCollider {
   readonly center = new Vector3();
   /** @internal */ previous = new Vector3();
-  constructor(center: Vector3, public radius: number) {
+  constructor(center: Vector3, public radius: number, readonly guarded = false) {
     this.center.copy(center);
     this.previous.copy(center);
   }
@@ -193,6 +193,8 @@ function skinData(mesh: SkinnedMesh) {
 
 /** A Three.js mesh driven by the solver. Change `material` at any time; it is read every step. */
 export class DrapeCloth {
+  /** Capture one substep for this solver vertex; opt in immediately before step(). */
+  traceVertex = -1;
   material: Material;
   /** Collider contact radius of this cloth alone; undefined uses `params.contactRadius`. */
   contactRadius?: number;
@@ -485,10 +487,11 @@ export class Drape {
    */
   placeColliders() {
     this.bodyPlaced = true;
+    for (const c of this.colliders) if (c instanceof SphereCollider) c.previous.copy(c.center);
   }
 
-  addSphere(center: Vector3, radius: number): SphereCollider {
-    return this.addCollider(new SphereCollider(center, radius));
+  addSphere(center: Vector3, radius: number, guarded = false): SphereCollider {
+    return this.addCollider(new SphereCollider(center, radius, guarded));
   }
 
   /** Half-space collider; cloth stays on the side the normal points to. */
@@ -635,7 +638,7 @@ export class Drape {
         for (const [c, cloth] of cloths.entries()) {
           if (pins[c]) cloth.solver.setPinTargets(pins[c]![s]);
           const own = cloth.contactRadius === undefined ? params : { ...params, contactRadius: cloth.contactRadius };
-          await cloth.solver.step(own, cloth.material, colliders[s], frames?.[s]);
+          await cloth.solver.step(own, cloth.material, colliders[s], frames?.[s], s===substeps-1 ? cloth.traceVertex : -1);
         }
       }
       await Promise.all(cloths.map(async (cloth) => cloth.write(await cloth.solver.readPositions())));
@@ -654,7 +657,7 @@ export class Drape {
     const travel = new Vector3().subVectors(collider.center, collider.previous);
     const center = collider.previous.clone().addScaledVector(travel, fraction);
     return {
-      kind: ColliderKind.Sphere, a: center.toArray(), r: collider.radius,
+      kind: collider.guarded ? ColliderKind.GuardSphere : ColliderKind.Sphere, a: center.toArray(), r: collider.radius,
       motion: travel.divideScalar(substeps).toArray(),
     };
   }

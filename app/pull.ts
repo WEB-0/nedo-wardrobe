@@ -3,7 +3,7 @@ import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Worn } from './looks';
 
 export function pullTool(canvas:HTMLCanvasElement,camera:T.Camera,orbit:OrbitControls,actor:T.SkinnedMesh[],
-                         garment:()=>Worn|null,report:(message:string)=>void) {
+                         garment:()=>Worn|null,report:(message:string)=>void, select:(w:Worn,index:number)=>void) {
   const ray=new T.Raycaster(),pointer=new T.Vector2(),plane=new T.Plane(),normal=new T.Vector3();
   const marker=document.createElement('span');marker.className='grip';marker.hidden=true;
   marker.setAttribute('aria-hidden','true');canvas.parentElement!.append(marker);
@@ -40,6 +40,7 @@ export function pullTool(canvas:HTMLCanvasElement,camera:T.Camera,orbit:OrbitCon
     canvas.setPointerCapture(e.pointerId);canvas.style.cursor='grabbing';canvas.dataset.pull='holding';
     const attr=w.mesh.geometry.getAttribute('position'),start=new T.Vector3().fromBufferAttribute(attr,p.index);
     camera.getWorldDirection(normal);plane.setFromNormalAndCoplanarPoint(normal,p.hit);
+    select(w,p.index);
     const members=[{i:p.index,offset:new T.Vector3()}];
     for(const i of p.neighbors){
       const offset=new T.Vector3().fromBufferAttribute(attr,i).sub(start);

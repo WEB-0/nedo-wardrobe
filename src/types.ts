@@ -101,6 +101,7 @@ export const enum ColliderKind {
   None = 0,
   Sphere = 1,
   Plane = 2,
+  GuardSphere = 3,
 }
 
 /**
@@ -116,12 +117,13 @@ export interface ColliderData {
 }
 
 export interface SolverBackend {
+  trace:import('./trace').SolverTrace|null;
   readonly kind: 'webgpu' | 'cpu';
   readonly vertexCount: number;
   /** Cloth-cloth contact pairs currently tracked. */
   readonly contacts: { count: number; queryRadius: number };
   /** Advance one substep with the given parameters and colliders. Await it before the next call. */
-  step(params: SolverParams, material: Material, colliders: ColliderData[], body?: BodyFrame): void | Promise<void>;
+  step(params: SolverParams, material: Material, colliders: ColliderData[], body?: BodyFrame, traceVertex?: number): void | Promise<void>;
   /** Latest positions (xyz per vertex). Resolves once all queued steps have finished. */
   readPositions(): Promise<Float32Array>;
   /** Overwrite pin targets (xyz per vertex; only pinned vertices are read). */

@@ -4,6 +4,8 @@
  * WebGPU solver and to run where WebGPU is missing. It is far too slow for real-time use beyond
  * a few hundred vertices.
  */
+import type { SolverTrace,IterationSample } from './trace';
+import { guardSphere } from './guard';
 import type { ClothModel } from './model';
 import type { OptimizerWeights } from './weights';
 import { ContactTracker, contactSettings, edgeLengths } from './contact';
@@ -126,7 +128,7 @@ export function evaluateEnergy(input: EnergyInputs, gradient?: Float64Array): nu
     };
     if (params.contactStiffness !== 0) {
       for (const c of colliders) {
-        if (c.kind === ColliderKind.None) continue;
+        if (c.kind === ColliderKind.None || c.kind === ColliderKind.GuardSphere) continue;
         colliderPlane(c, current[o], current[o + 1], current[o + 2], plane);
         touch(plane, 0, c.motion[0], c.motion[1], c.motion[2]);
       }
@@ -299,7 +301,7 @@ function layerNorm(gamma: Float64Array, beta: Float64Array, input: Float64Array,
 
 /** LearnedOptimizer.forward for batch size 1. Mutates `history`; returns the per-vertex update. */
 export function networkUpdate(weights: OptimizerWeights, model: ClothModel, gradient: Float64Array,
-                              history: History): Float64Array {
+                              history: History, watch?:{vertex:number;features:Float32Array}): Float64Array {
   const t = (name: string) => widen(weights, name);
   const n = model.vertexCount;
   const raw = new Float64Array(gradient);
@@ -356,6 +358,7 @@ export function networkUpdate(weights: OptimizerWeights, model: ClothModel, grad
     linear(t('blocks.0.mlp.2.weight'), t('blocks.0.mlp.2.bias'), expanded, 0, 4 * W, out, 0, W);
     for (let k = 0; k < W; k++) out[k] += residual[k];
     layerNorm(t('output_norm.weight'), t('output_norm.bias'), out, 0, stage, 0);
+    if (v === watch?.vertex) watch.features.set(stage);
     for (let k = 0; k < W; k++) pooled[k] += stage[k];
     linear(t('direction_head.0.weight'), t('direction_head.0.bias'), stage, 0, W, out, 0, W);
     for (let k = 0; k < W; k++) out[k] = silu(out[k]);
@@ -415,6 +418,7 @@ function addWind(model: ClothModel, params: SolverParams, material: Material,
 }
 
 export class CpuSolver implements SolverBackend {
+  trace:SolverTrace|null=null;
   readonly kind = 'cpu' as const;
   readonly vertexCount: number;
   positions: Float64Array;
@@ -434,8 +438,9 @@ export class CpuSolver implements SolverBackend {
     this.history = initialHistory(model.vertexCount, weights.initialScale);
   }
 
-  step(params: SolverParams, material: Material, colliders: ColliderData[], frame?: BodyFrame) {
+  step(params: SolverParams, material: Material, colliders: ColliderData[], frame?: BodyFrame, traceVertex = -1) {
     const { model } = this;
+    const samples:IterationSample[]=[];
     const n = model.vertexCount;
     const damping = params.damping ? Math.exp(-params.damping * params.dt) : 1;
     const inertial = new Float64Array(n * 3);
@@ -488,7 +493,8 @@ export class CpuSolver implements SolverBackend {
         smallest = last;
         kept = Float64Array.from(candidate);
       }
-      const update = networkUpdate(this.weights, model, gradient, this.history);
+      const watch=traceVertex>=0 && traceVertex<n?{vertex:traceVertex,features:new Float32Array(W)}:undefined;
+      const update = networkUpdate(this.weights, model, gradient, this.history,watch);
       const proposed = new Float64Array(n * 3);
       for (let v = 0; v < n; v++) {
         for (let c = 0; c < 3; c++) {
@@ -501,10 +507,30 @@ export class CpuSolver implements SolverBackend {
       for (let i = 0; i < n * 3; i++) applied[i] = next[i] - candidate[i];
       candidate.set(next);
       this.history.lastUpdate = applied;
+      if(watch)samples.push({rms:last,features:watch.features,displacement:Math.hypot(...applied.subarray(3*traceVertex,3*traceVertex+3))});
     }
+    if(samples.length)this.trace={vertex:traceVertex,iterations:samples};
     if (kept && !(last <= DIVERGENCE_GUARD * smallest)) {
       candidate.set(kept);
       this.history.logScale.fill(Math.log(this.weights.initialScale));
+    }
+    for (const c of colliders) {
+      if (c.kind === ColliderKind.GuardSphere)
+        for (let v=0;v<n;v++) guardSphere(candidate,this.positions,3*v,c);
+    }
+    const guards=colliders.filter(c=>c.kind===ColliderKind.GuardSphere);
+    if(guards.length)for(let i=0;i<candidate.length;i+=3){
+      for(let sweep=0;sweep<6;sweep++){
+        let moved=false;
+        for(const c of guards){
+          const x=candidate[i]-c.a[0],y=candidate[i+1]-c.a[1],z=candidate[i+2]-c.a[2];
+          const d2=x*x+y*y+z*z;
+          if(d2>=c.r*c.r-1e-8)continue;
+          const factor=c.r/Math.sqrt(Math.max(d2,1e-12));
+          candidate[i]=c.a[0]+x*factor;candidate[i+1]=c.a[1]+y*factor;candidate[i+2]=c.a[2]+z*factor;moved=true;
+        }
+        if(!moved)break;
+      }
     }
     const rawVelocity = new Float64Array(n * 3);
     for (let i = 0; i < n * 3; i++) {

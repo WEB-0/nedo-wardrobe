@@ -2,14 +2,17 @@ import * as T from 'three';
 import { Attachment,buildDress,buildShirt,sampleBody } from './garments';
 import { Drape,SmoothSurface } from '../src/index';
 
+import {buildPants} from './pants';
+
 export const looks={
+  pants:{name:'스트레이트 팬츠',color:'#394b6d',hem:.155,flare:0,neck:1.09},
   dress:{name:'미디 원피스',color:'#586ba6',hem:.53,flare:.34,neck:1.36},
   skirt:{name:'플레어 스커트',color:'#719880',hem:.62,flare:.56,neck:1.145},
   tee:{name:'반소매 티셔츠',color:'#bb7967',hem:1.01,flare:0,neck:0},
   gown:{name:'롱 원피스',color:'#8a658d',hem:.34,flare:.47,neck:1.36},
 };
 export type Look=keyof typeof looks;
-export const colors=[['인디고','#586ba6'],['세이지','#719880'],['테라코타','#bb7967'],['플럼','#8a658d'],['아이보리','#e4ddc7']];
+export const colors=[['데님','#394b6d'],['인디고','#586ba6'],['세이지','#719880'],['테라코타','#bb7967'],['플럼','#8a658d'],['아이보리','#e4ddc7']];
 
 export function makeFabric(color:string){
   const mat = new T.MeshPhysicalMaterial({color,roughness:.78,sheen:.56,sheenColor:0xe1dcd4,
@@ -20,7 +23,10 @@ export function makeFabric(color:string){
 export async function fit(drape:Drape,actor:T.Object3D,skin:T.SkinnedMesh[],look:Look,segments:number,color:string) {
   const preset=looks[look], body=sampleBody(skin);
   let geometry:T.BufferGeometry,pins:number[],start:Float32Array|undefined,attachment:Attachment;
-  if(look==='tee'){
+  if(look==='pants'){
+    const cut=buildPants(body.positions,segments);geometry=cut.geometry;pins=cut.pinned;
+    attachment=new Attachment(pins,geometry.getAttribute('position').array,body);
+  }else if(look==='tee'){
     const arm=new T.Vector3();
     actor.traverse(o=>{if(/LeftArm$/.test(o.name))o.getWorldPosition(arm);});
     const shirt=buildShirt(drape.backend==='cpu'?.03:.023,arm,preset.hem);
@@ -62,7 +68,7 @@ export type Worn=Awaited<ReturnType<typeof fit>>;
 export function drawSwatch(canvas:HTMLCanvasElement,look:Look){
   const g=canvas.getContext('2d')!;g.clearRect(0,0,120,66);g.save(); g.translate(60,3);
   const skirt=look==='skirt',tee=look==='tee',long=look==='gown';
-  const outline=tee?[[-12,3],[-22,7],[-34,17],[-27,26],[-19,21],[-20,50],[20,50],[19,21],[27,26],[34,17],[22,7],[12,3],[7,8],[-7,8]]:
+  const outline=look==='pants'?[[-16,4],[16,4],[20,56],[5,56],[0,27],[-5,56],[-20,56]]:tee?[[-12,3],[-22,7],[-34,17],[-27,26],[-19,21],[-20,50],[20,50],[19,21],[27,26],[34,17],[22,7],[12,3],[7,8],[-7,8]]:
     skirt?[[-13,10],[-16,17],[-31,49],[-17,52],[0,53],[17,52],[31,49],[16,17],[13,10]]:
     [[-14,3],[-12,15],[-10,23],[-(long?29:25),long?57:48],[-9,long?60:52],[10,long?60:52],[long?29:25,long?57:48],[10,23],[12,15],[14,3],[5,5],[-5,5]];
   g.beginPath();outline.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();

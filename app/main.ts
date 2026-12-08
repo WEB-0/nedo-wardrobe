@@ -2,9 +2,12 @@ import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {clone as cloneRig} from 'three/addons/utils/SkeletonUtils.js';
+import {legContacts} from './legs';
 import {Drape} from '../src/index';
 import {addBody,closeLoop} from './garments';
 import {colors,drawSwatch,fit,looks,type Look,type Worn} from './looks';
+import {inspector} from './inspect';
 import {pullTool} from './pull';
 
 const el=(id:string)=>document.getElementById(id)!;
@@ -59,7 +62,17 @@ async function main(){
     if((o as T.SkinnedMesh).isSkinnedMesh){const m=o as T.SkinnedMesh;skin.push(m);m.material=clay;m.castShadow=m.receiveShadow=true;m.frustumCulled=false;}
     if((o as T.Bone).isBone)bones.push(o as T.Bone);
   });
-  scene.add(actor);actor.updateMatrixWorld(true);
+  // Only the completed body/cloth pair is presented. The collision rig can already be
+  // evaluating the next animated pose while WebGPU is still solving that frame's cloth.
+  const shown=cloneRig(actor),displaySkin:T.SkinnedMesh[]=[],displayBones:T.Bone[]=[];
+  shown.traverse(o=>{if((o as T.Bone).isBone)displayBones.push(o as T.Bone);
+    if((o as T.SkinnedMesh).isSkinnedMesh)displaySkin.push(o as T.SkinnedMesh);});
+  scene.add(shown);shown.updateMatrixWorld(true);actor.updateMatrixWorld(true);
+  function presentPose(){
+    displayBones.forEach((b,i)=>{b.position.copy(bones[i].position);b.quaternion.copy(bones[i].quaternion);b.scale.copy(bones[i].scale);});
+    shown.updateMatrixWorld(true);
+  }
+  const knees=legContacts(drape,bones);
   const rest=bones.map(b=>({p:b.position.clone(),q:b.quaternion.clone(),s:b.scale.clone()}));
   const mixer=new T.AnimationMixer(actor), actions=new Map<string,T.AnimationAction>();
   for(const c of gltf.animations){if(['idle','walk','run'].includes(c.name)){closeLoop(c);actions.set(c.name,mixer.clipAction(c));}}
@@ -85,7 +98,8 @@ async function main(){
   let rebuilding=true,needFit=true,stepping=false,failed=false,stepCount=0;
   let current:T.AnimationAction|undefined;
   const shades:Record<Look,string>=Object.fromEntries(Object.entries(looks).map(([k,p])=>[k,p.color])) as Record<Look,string>;
-  const hand=pullTool(renderer.domElement,camera,orbit,skin,()=>rebuilding?null:worn,report);
+  const inspect=inspector(scene);
+  const hand=pullTool(renderer.domElement,camera,orbit,displaySkin,()=>rebuilding?null:worn,report,inspect.select);
   const swatches=colors.map(([name,value])=>{
     const b=document.createElement('button');b.setAttribute('aria-label',name);b.title=name;b.style.backgroundColor=value;
     b.onclick=()=>{shades[currentLook]=value;worn?.material.color.set(value);sync();};
@@ -116,8 +130,8 @@ async function main(){
     if(worn){drape.removeCloth(worn.cloth);worn.surface.dispose();worn.mesh.geometry.dispose();worn.material.dispose();worn=null;}
     mixer.stopAllAction();current=undefined;
     bones.forEach((b,i)=>{b.position.copy(rest[i].p);b.quaternion.copy(rest[i].q);b.scale.copy(rest[i].s);});
-    actor.updateMatrixWorld(true);drape.placeColliders();
-    worn=await fit(drape,actor,skin,newLook,segments,shades[newLook]);scene.add(worn.surface.mesh);currentLook=newLook;
+    actor.updateMatrixWorld(true);knees.move();drape.placeColliders();presentPose();
+    worn=await fit(drape,actor,skin,newLook,segments,shades[newLook]);scene.add(worn.surface.mesh);currentLook=newLook;inspect.bind(worn);
     current=actions.get(motion)!;current.reset().fadeIn(.60).play();frozen=false;
     el('stage').dataset.look=newLook;
     load.hidden=true;rebuilding=false;sync();report('옷자락을 잡아당겨 보세요');
@@ -133,13 +147,18 @@ async function main(){
       if(!frozen){
         mixer.update(dt);
         if(currentLook==='tee')sleeveRoom();
+        if(currentLook==='pants')knees.makeTrouserRoom();
         clearHands();actor.updateMatrixWorld(true);
       }
+      knees.move();
       worn.attachment.apply(worn.cloth);hand.advance(dt);
+      inspect.prepare(worn);
       await drape.step(dt);
       const points=worn.mesh.geometry.getAttribute('position').array;
       if(!points.every(Number.isFinite))throw Error('천의 좌표를 계산하지 못했습니다.');
-      worn.surface.update();hand.markAfterStep();stage.dataset.steps=String(++stepCount);
+      presentPose();worn.surface.update();
+      if(currentLook==='pants')knees.keepSurfaceOutside(worn.surface.mesh.geometry);
+      hand.markAfterStep();inspect.update(worn);stage.dataset.steps=String(++stepCount);
     }catch(e){failed=true;showError(e);}finally{stepping=false;}
   }
   function loop(){

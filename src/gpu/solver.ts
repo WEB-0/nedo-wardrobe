@@ -1,3 +1,4 @@
+import {TRACE_STRIDE, decodeTrace, type SolverTrace} from '../trace';
 import type { ClothModel } from '../model';
 import type { OptimizerWeights } from '../weights';
 import { contactSettings, edgeLengths } from '../contact';
@@ -147,6 +148,7 @@ const STRETCH_MARGIN = 1.25;
 const OBSERVED_MARGIN = 1.1;
 
 export class GpuSolver implements SolverBackend {
+  trace:SolverTrace|null=null;
   readonly kind = 'webgpu' as const;
   readonly vertexCount: number;
   /** Whether the network runs in float16. */
@@ -542,8 +544,8 @@ export class GpuSolver implements SolverBackend {
     this.device.queue.writeBuffer(this.buffers.params, 0, this.paramsData);
   }
 
-  /** One substep. Everything runs on the GPU; nothing is read back. */
-  step(params: SolverParams, material: Material, colliders: ColliderData[], frame?: BodyFrame) {
+  /** One GPU substep. When a vertex is selected for inspection, copy that iteration trace back. */
+  step(params: SolverParams, material: Material, colliders: ColliderData[], frame?: BodyFrame, traceVertex=-1) {
     if (frame && !frame.body.nodeCount) frame = undefined;
     // Pairs that did not fit were dropped by the last detection; make room for the next one.
     this.growPairs(this.wanted / 0.7, this.longestRow / 0.7);
@@ -555,7 +557,10 @@ export class GpuSolver implements SolverBackend {
       encoder.clearBuffer(this.buffers.heads);
       encoder.clearBuffer(this.buffers.counts);
     }
-    const pass = encoder.beginComputePass();
+    const traceBuffer=traceVertex>=0 && traceVertex<this.vertexCount && params.iterations>0
+      ? this.device.createBuffer({label:'NeDO iteration readback',size:TRACE_STRIDE*params.iterations,
+          usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}) : null;
+    let pass = encoder.beginComputePass();
     const run = (stage: Stage) => {
       pass.setPipeline(stage.pipeline);
       pass.setBindGroup(0, stage.bindGroup);
@@ -583,6 +588,14 @@ export class GpuSolver implements SolverBackend {
       this.network.forEach(run);
       if (planes) runPairs(this.planeIteration);
       run(this.truncateIteration);
+      if(traceBuffer){
+        pass.end();
+        const offset=iteration*TRACE_STRIDE, bytes=96*(this.half?2:4);
+        encoder.copyBufferToBuffer(this.buffers.glob,0,traceBuffer,offset,4);
+        encoder.copyBufferToBuffer(this.buffers.lastUpdate,traceVertex*16,traceBuffer,offset+16,12);
+        encoder.copyBufferToBuffer(this.buffers.outNorm,traceVertex*bytes,traceBuffer,offset+32,bytes);
+        pass=encoder.beginComputePass();
+      }
     }
     run(this.finish);
     run(this.smooth);
@@ -591,6 +604,10 @@ export class GpuSolver implements SolverBackend {
     this.cached = null;
     this.generation++;
     this.stepsSinceRead++;
+    if(traceBuffer)return traceBuffer.mapAsync(GPUMapMode.READ).then(()=>{
+      this.trace=decodeTrace(traceBuffer.getMappedRange(),traceVertex,params.iterations,this.half);
+      traceBuffer.unmap();
+    }).finally(()=>traceBuffer.destroy());
   }
 
   readPositions(): Promise<Float32Array> {
