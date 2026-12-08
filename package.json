@@ -1,0 +1,18 @@
+{
+  "name": "nedo-wardrobe",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "npm run check && esbuild app/main.ts --bundle --minify --target=es2022 --format=iife --outfile=docs/wardrobe.js",
+    "start": "python3 -m http.server 8080 --directory docs"
+  },
+  "devDependencies": {
+    "three": "0.187.0",
+    "@types/three": "0.187.0",
+    "@webgpu/types": "0.1.74",
+    "typescript": "5.9.3",
+    "esbuild": "0.28.2"
+  }
+}
